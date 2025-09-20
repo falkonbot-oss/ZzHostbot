@@ -1,0 +1,339 @@
+import sqlite3
+import logging
+from datetime import datetime, timedelta
+from telebot import TeleBot, types
+import asyncio
+
+# Настройка логирования
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# Инициализация бота
+bot = TeleBot('8445808652:AAFI-bHc3YwGLevEAqYzRX-fmP0ymQRdSZo')
+
+# ID администраторов
+ADMINS = [613098210, 5701740052]
+
+# Эмодзи для оформления
+EMOJI = {
+    'profile': '👤',
+    'balance': '💰',
+    'bots': '🤖',
+    'active': '✅',
+    'frozen': '❄️',
+    'buy': '🛒',
+    'help': '❓',
+    'back': '⬅️',
+    'admin': '👨‍💼',
+    'users': '👥',
+    'warning': '⚠️',
+    'calendar': '📅',
+    'info': 'ℹ️',
+    'chat': '💬'
+}
+
+# Инициализация базы данных
+def init_db():
+    conn = sqlite3.connect('horosi_host.db')
+    cursor = conn.cursor()
+    
+    # Таблица пользователей
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS users (
+        user_id INTEGER PRIMARY KEY,
+        username TEXT,
+        full_name TEXT,
+        balance REAL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    ''')
+    
+    # Таблица юзерботов
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS userbots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER,
+        type TEXT,
+        days_left INTEGER,
+        status TEXT DEFAULT 'active',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (user_id)
+    )
+    ''')
+    
+    conn.commit()
+    conn.close()
+
+# Функции для работы с базой данных
+def get_user(user_id):
+    conn = sqlite3.connect('horosi_host.db')
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM users WHERE user_id = ?', (user_id,))
+    user = cursor.fetchone()
+    conn.close()
+    return user
+
+def create_user(user_id, username, full_name):
+    conn = sqlite3.connect('horosi_host.db')
+    cursor = conn.cursor()
+    cursor.execute('INSERT OR IGNORE INTO users (user_id, username, full_name) VALUES (?, ?, ?)',
+                  (user_id, username, full_name))
+    conn.commit()
+    conn.close()
+
+def update_balance(user_id, amount):
+    conn = sqlite3.connect('horosi_host.db')
+    cursor = conn.cursor()
+    cursor.execute('UPDATE users SET balance = balance + ? WHERE user_id = ?', (amount, user_id))
+    conn.commit()
+    conn.close()
+
+def get_userbots(user_id):
+    conn = sqlite3.connect('horosi_host.db')
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM userbots WHERE user_id = ?', (user_id,))
+    userbots = cursor.fetchall()
+    conn.close()
+    return userbots
+
+def create_userbot(user_id, bot_type):
+    price = 25 if bot_type == 'standart' else 45
+    conn = sqlite3.connect('horosi_host.db')
+    cursor = conn.cursor()
+    
+    # Проверяем баланс
+    cursor.execute('SELECT balance FROM users WHERE user_id = ?', (user_id,))
+    balance = cursor.fetchone()[0]
+    
+    if balance >= price:
+        # Создаем юзербота
+        cursor.execute('INSERT INTO userbots (user_id, type, days_left) VALUES (?, ?, ?)',
+                      (user_id, bot_type, 30))
+        
+        # Списание средств
+        cursor.execute('UPDATE users SET balance = balance - ? WHERE user_id = ?', (price, user_id))
+        
+        conn.commit()
+        conn.close()
+        return True
+    conn.close()
+    return False
+
+def delete_userbot(bot_id):
+    conn = sqlite3.connect('horosi_host.db')
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM userbots WHERE id = ?', (bot_id,))
+    conn.commit()
+    conn.close()
+
+def get_all_users():
+    conn = sqlite3.connect('horosi_host.db')
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM users')
+    users = cursor.fetchall()
+    conn.close()
+    return users
+
+def get_all_userbots():
+    conn = sqlite3.connect('horosi_host.db')
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM userbots')
+    userbots = cursor.fetchall()
+    conn.close()
+    return userbots
+
+# Главное меню
+def main_menu(user_id):
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    buttons = [
+        types.InlineKeyboardButton(f"{EMOJI['profile']} Профиль", callback_data='profile'),
+        types.InlineKeyboardButton(f"{EMOJI['buy']} Купить юб", callback_data='buy_ub'),
+        types.InlineKeyboardButton(f"{EMOJI['bots']} Мои юзер боты", callback_data='my_userbots'),
+        types.InlineKeyboardButton(f"{EMOJI['help']} Помощь", callback_data='help'),
+        types.InlineKeyboardButton(f"{EMOJI['info']} Что такое юб?", callback_data='what_is_ub'),
+        types.InlineKeyboardButton(f"{EMOJI['chat']} Наш чат", url='https://t.me/HosoriHost')
+    ]
+    
+    # Добавляем кнопку админ панели только для админов
+    if user_id in ADMINS:
+        buttons.append(types.InlineKeyboardButton(f"{EMOJI['admin']} Админ панель", callback_data='admin_panel'))
+    
+    # Добавляем кнопки в markup
+    for i in range(0, len(buttons), 2):
+        if i + 1 < len(buttons):
+            markup.add(buttons[i], buttons[i+1])
+        else:
+            markup.add(buttons[i])
+    
+    return markup
+
+# Админ панель
+def admin_menu():
+    markup = types.InlineKeyboardMarkup()
+    markup.add(
+        types.InlineKeyboardButton(f"{EMOJI['users']} Пользователи", callback_data='admin_users'),
+        types.InlineKeyboardButton(f"{EMOJI['balance']} Выдать баланс", callback_data='admin_give_balance'),
+        types.InlineKeyboardButton(f"{EMOJI['warning']} Забрать баланс", callback_data='admin_take_balance'),
+        types.InlineKeyboardButton(f"{EMOJI['bots']} Удалить юзер бот", callback_data='admin_delete_userbot'),
+        types.InlineKeyboardButton(f"{EMOJI['back']} Назад", callback_data='main_menu')
+    )
+    return markup
+
+# Меню покупки
+def buy_menu():
+    markup = types.InlineKeyboardMarkup()
+    markup.add(
+        types.InlineKeyboardButton(f"🎯 Standart (30d 25₽)", callback_data='buy_standart'),
+        types.InlineKeyboardButton(f"💎 Personal (30d 45₽)", callback_data='buy_personal'),
+        types.InlineKeyboardButton(f"{EMOJI['back']} Назад", callback_data='main_menu')
+    )
+    return markup
+
+# Обработчик команды /start
+@bot.message_handler(commands=['start'])
+def start_command(message):
+    user_id = message.from_user.id
+    username = message.from_user.username
+    full_name = message.from_user.full_name
+    
+    create_user(user_id, username, full_name)
+    
+    welcome_text = "Добро пожаловать в Horosi Host здесь вы можете купить хост на основе хероку"
+    bot.send_message(message.chat.id, welcome_text, reply_markup=main_menu(user_id))
+
+# Обработчик callback запросов
+@bot.callback_query_handler(func=lambda call: True)
+def callback_handler(call):
+    user_id = call.from_user.id
+    
+    if call.data == 'main_menu':
+        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id,
+                             text="Главное меню:", reply_markup=main_menu(user_id))
+    
+    elif call.data == 'profile':
+        user = get_user(user_id)
+        if user:
+            userbots = get_userbots(user_id)
+            active_bots = [ub for ub in userbots if ub[4] == 'active']
+            frozen_bots = [ub for ub in userbots if ub[4] == 'frozen']
+            
+            profile_text = f"""
+{EMOJI['profile']} *Профиль*
+
+*Айди пользователя:* `{user[0]}`
+*@user пользователя:* @{user[1]}
+*Полный ник пользователя:* {user[2]}
+*{EMOJI['balance']} Баланс:* {user[3]}₽
+*{EMOJI['bots']} Количество юзер ботов:* {len(userbots)}
+*{EMOJI['active']} Активных:* {len(active_bots)}
+*{EMOJI['frozen']} Замороженных:* {len(frozen_bots)}
+            """
+            bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id,
+                                 text=profile_text, parse_mode='Markdown', reply_markup=main_menu(user_id))
+    
+    elif call.data == 'buy_ub':
+        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id,
+                             text="Выберите тип юзербота:", reply_markup=buy_menu())
+    
+    elif call.data in ['buy_standart', 'buy_personal']:
+        bot_type = 'standart' if call.data == 'buy_standart' else 'personal'
+        if create_userbot(user_id, bot_type):
+            bot.answer_callback_query(call.id, "✅ Покупка успешна!")
+            bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id,
+                                 text="Главное меню:", reply_markup=main_menu(user_id))
+        else:
+            bot.answer_callback_query(call.id, "❌ Недостаточно средств!")
+    
+    elif call.data == 'my_userbots':
+        userbots = get_userbots(user_id)
+        if userbots:
+            bots_text = f"{EMOJI['bots']} *Мои юзер боты:*\n\n"
+            for ub in userbots:
+                status_emoji = EMOJI['active'] if ub[4] == 'active' else EMOJI['frozen']
+                bots_text += f"{status_emoji} *ID {ub[0]}* ({ub[2]}) - {ub[3]} дней\n"
+        else:
+            bots_text = "У вас пока нет юзерботов"
+        
+        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id,
+                             text=bots_text, parse_mode='Markdown', reply_markup=main_menu(user_id))
+    
+    elif call.data == 'help':
+        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id,
+                             text="Переход на профиль @Paranoikoff", reply_markup=main_menu(user_id))
+    
+    elif call.data == 'what_is_ub':
+        text = """
+🪐 *Что такое Userbot?*
+
+😎 Userbot - это сторонняя программа, которая взаимодействует с Telegram API для выполнения автоматизированных задач от имени пользователя. Юзерботы могут использоваться для автоматизации различных задач, таких как отправка сообщений, присоединение к каналам, загрузка медиафайлов и многое другое.
+
+😎 Юзерботы отличаются от обычных ботов в Telegram тем, что они работают на аккаунте пользователя, а не на бот-аккаунте. Это означает, что они могут иметь доступ к большему количеству функций и обладают большей гибкостью в плане выполнения действий.
+
+🚫 Однако важно отметить, что юзерботы официально не поддерживаются Telegram и их использование может нарушать условия использования платформы. Поэтому пользователи должны быть осторожны при их использовании и убедиться, что на их аккаунте не выполняется вредоносный код.
+        """
+        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id,
+                             text=text, parse_mode='Markdown', reply_markup=main_menu(user_id))
+    
+    elif call.data == 'admin_panel':
+        if user_id in ADMINS:
+            bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id,
+                                 text="Админ панель:", reply_markup=admin_menu())
+        else:
+            bot.answer_callback_query(call.id, "❌ Доступ запрещен!")
+    
+    # Админ функции
+    elif user_id in ADMINS:
+        if call.data == 'admin_users':
+            users = get_all_users()
+            users_text = f"{EMOJI['users']} *Пользователи:*\n\n"
+            for user in users:
+                userbots = get_userbots(user[0])
+                users_text += f"ID: `{user[0]}` | @{user[1]} | Баланс: {user[3]}₽ | Юзерботов: {len(userbots)}\n"
+            bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id,
+                                 text=users_text, parse_mode='Markdown', reply_markup=admin_menu())
+        
+        elif call.data == 'admin_give_balance':
+            msg = bot.send_message(call.message.chat.id, "Введите ID пользователя и сумму через пробел (например: 123456789 100)")
+            bot.register_next_step_handler(msg, process_give_balance)
+        
+        elif call.data == 'admin_take_balance':
+            msg = bot.send_message(call.message.chat.id, "Введите ID пользователя и сумму для списания через пробел (например: 123456789 50)")
+            bot.register_next_step_handler(msg, process_take_balance)
+        
+        elif call.data == 'admin_delete_userbot':
+            msg = bot.send_message(call.message.chat.id, "Введите ID юзербота для удаления:")
+            bot.register_next_step_handler(msg, process_delete_userbot)
+        
+        elif call.data.startswith('admin_'):
+            bot.answer_callback_query(call.id, "Эта функция в разработке")
+
+# Функции для обработки админских команд
+def process_give_balance(message):
+    try:
+        user_id, amount = map(int, message.text.split())
+        update_balance(user_id, amount)
+        bot.send_message(message.chat.id, f"✅ Баланс пользователя {user_id} пополнен на {amount}₽")
+    except:
+        bot.send_message(message.chat.id, "❌ Ошибка формата. Используйте: ID сумма")
+
+def process_take_balance(message):
+    try:
+        user_id, amount = map(int, message.text.split())
+        update_balance(user_id, -amount)
+        bot.send_message(message.chat.id, f"✅ С пользователя {user_id} списано {amount}₽")
+    except:
+        bot.send_message(message.chat.id, "❌ Ошибка формата. Используйте: ID сумма")
+
+def process_delete_userbot(message):
+    try:
+        bot_id = int(message.text)
+        delete_userbot(bot_id)
+        bot.send_message(message.chat.id, f"✅ Юзербот {bot_id} удален")
+    except:
+        bot.send_message(message.chat.id, "❌ Ошибка формата. Введите числовой ID")
+
+# Запуск бота
+if __name__ == '__main__':
+    init_db()
+    print("Бот запущен!")
+    bot.infinity_polling()
